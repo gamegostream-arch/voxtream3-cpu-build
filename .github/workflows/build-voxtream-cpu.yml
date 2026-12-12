@@ -1,0 +1,50 @@
+name: VoXtream3 CPU wheel 0.3.38
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [avx2, basic]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build from PyPI source (not a prebuilt wheel)
+        shell: pwsh
+        env:
+          CMAKE_GENERATOR: Visual Studio 17 2022
+          CMAKE_GENERATOR_PLATFORM: x64
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: |
+          $simd = if ('${{ matrix.profile }}' -eq 'avx2') { 'ON' } else { 'OFF' }
+          $env:CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=$simd -DGGML_AVX2=$simd -DGGML_FMA=$simd -DGGML_F16C=$simd -DGGML_BMI2=$simd -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_AVX_VNNI=OFF -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF -DGGML_BACKEND_DL=OFF -DGGML_CPU_ALL_VARIANTS=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_HIP=OFF -DGGML_SYCL=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF"
+          Write-Host $env:CMAKE_ARGS
+          python -m pip --isolated wheel --index-url https://pypi.org/simple --no-binary=llama-cpp-python --no-deps --no-cache-dir --wheel-dir dist -v llama-cpp-python==0.3.38
+          if ($LASTEXITCODE -ne 0) { throw 'Wheel build failed' }
+          $wheels = @(Get-ChildItem dist -Filter 'llama_cpp_python-0.3.38-*-win_amd64.whl')
+          if ($wheels.Count -ne 1) { throw 'Expected exactly one Windows x64 wheel' }
+      - name: Verify native backend in clean environment
+        shell: pwsh
+        run: |
+          python -m venv verify
+          if ($LASTEXITCODE -ne 0) { throw 'venv failed' }
+          $py = '.\verify\Scripts\python.exe'
+          $wheel = (Get-ChildItem dist -Filter '*.whl').FullName
+          & $py -m pip --isolated install --index-url https://pypi.org/simple $wheel
+          if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+          & $py -I -c "import llama_cpp as l; print(l.__file__, flush=True); assert l.__version__ == '0.3.38'; l.llama_backend_init(); print(l.llama_print_system_info(), flush=True); l.llama_backend_free(); print('BACKEND_OK', flush=True)"
+          if ($LASTEXITCODE -ne 0) { throw 'Backend verification failed' }
+          $hash = (Get-FileHash $wheel -Algorithm SHA256).Hash.ToLower()
+          "$hash  $([IO.Path]::GetFileName($wheel))" | Set-Content -Encoding ascii dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-0.3.38-win-x64-${{ matrix.profile }}
+          path: dist/*
+          if-no-files-found: error
